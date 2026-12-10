@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#2563eb">
+<link rel="manifest" href="/manifest.webmanifest">
+<title>Attendance</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div class="wrap">
+
+  <!-- Login -->
+  <section id="login" class="hidden">
+    <div class="card" style="margin-top:8vh">
+      <h1>Staff check-in</h1>
+      <p class="muted small">Log in once on this phone. You'll stay logged in.</p>
+      <form id="loginForm">
+        <label for="code">Employee code</label>
+        <input id="code" autocomplete="username" autocapitalize="characters" required>
+        <label for="pin">PIN</label>
+        <input id="pin" type="password" inputmode="numeric" autocomplete="current-password" required>
+        <button style="width:100%;margin-top:16px">Log in</button>
+      </form>
+      <div id="loginMsg"></div>
+    </div>
+  </section>
+
+  <!-- Location notice (shown once, before the first check-in) -->
+  <section id="consent" class="hidden">
+    <div class="card" style="margin-top:4vh">
+      <h1>Before you start</h1>
+      <p>This app records your attendance for <strong id="cCompany"></strong> using your phone's location.</p>
+      <h3>What is recorded</h3>
+      <ul class="small">
+        <li>Your location <strong>at the moment you check in and check out</strong>, to confirm you are at the store.</li>
+        <li>While you are checked in <strong>and this page is open</strong>, your location is checked so you can be checked out automatically when you leave the store.</li>
+        <li>The store QR code you scan, the time, and your internet (IP) address at check-in.</li>
+      </ul>
+      <h3>What is not recorded</h3>
+      <ul class="small">
+        <li>Nothing is tracked when you are not checked in, or when this page is closed.</li>
+        <li>Your location history outside these moments is never collected.</li>
+      </ul>
+      <h3>Who can see it and why</h3>
+      <p class="small">Only the owner and the managers of your store, to keep attendance and pay records. You can ask your manager to see or correct your records at any time.</p>
+      <label class="check"><input type="checkbox" id="cAgree"> I have read this and agree to location-verified attendance.</label>
+      <button id="cAccept" style="width:100%" disabled>Continue</button>
+      <button class="link" id="cDecline" style="width:100%;margin-top:6px">Not now (log out)</button>
+      <div id="cMsg"></div>
+    </div>
+  </section>
+
+  <!-- Main -->
+  <section id="main" class="hidden">
+    <div class="row between" style="margin:4px 0 12px">
+      <div><strong id="empName"></strong> <span class="muted small" id="empCode"></span></div>
+      <button class="link" id="logoutBtn">Log out</button>
+    </div>
+
+    <div class="card status" id="statusCard">
+      <div><span class="dot"></span><span id="statusText">Not checked in</span></div>
+      <div class="big-time" id="timer"></div>
+      <div class="muted small" id="statusSub"></div>
+      <div class="small" id="zone" style="margin-top:8px"></div>
+    </div>
+
+    <div class="card" id="actionCard">
+      <div id="storePick">
+        <label for="store">Store</label>
+        <select id="store"></select>
+        <div id="qrHint" class="msg info small hidden"></div>
+      </div>
+      <button class="big" id="actionBtn" style="margin-top:14px">Check in</button>
+      <div id="msg"></div>
+    </div>
+
+    <div class="card">
+      <h2>Recent shifts</h2>
+      <ul class="list" id="recent"></ul>
+    </div>
+
+    <p class="muted small" style="text-align:center">
+      Keep this page open while you work and you'll be checked out automatically when you leave the store.
+      If you close it, remember to check out — otherwise your shift closes at store closing time and your manager is notified.
+    </p>
+  </section>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const QR_FRESH_MS = 75 * 1000;   // server accepts a scanned code for ~60–90 s
+const LEAVE_AFTER_MS = 3 * 60 * 1000; // outside the zone this long (app open) → auto check-out
+const MAX_ACC = 150;
+let me = null, timerInt = null, watchId = null, outsideSince = null, busy = false, lastFix = null;
+
+// Remember a scanned store QR code (?s=storeId&t=token), then tidy the URL.
+(function captureQr() {
+  const p = new URLSearchParams(location.search);
+  if (p.get('s') && p.get('t')) {
+    sessionStorage.setItem('qr', JSON.stringify({ s: Number(p.get('s')), t: p.get('t'), at: Date.now() }));
+    history.replaceState(null, '', '/');
+  }
+})();
+function freshQr(storeId) {
+  try {
+    const q = JSON.parse(sessionStorage.getItem('qr') || 'null');
+    if (q && q.s === storeId && Date.now() - q.at < QR_FRESH_MS) return q.t;
+  } catch {}
+  return null;
+}
+
+async function api(path, body) {
+  const r = await fetch(path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {});
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) { const e = new Error(data.error || 'Request failed'); e.status = r.status; throw e; }
+  return data;
+}
+function show(el, text, kind = 'info') { el.innerHTML = text ? `<div class="msg ${kind}">${text}</div>` : ''; }
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const time = (iso) => new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+const day = (iso) => new Date(iso).toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' });
+
+function getLocation({ allowRecent = false } = {}) {
+  if (allowRecent && lastFix && Date.now() - lastFix.at < 60000 && lastFix.accuracy <= MAX_ACC) {
+    return Promise.resolve({ lat: lastFix.lat, lng: lastFix.lng, accuracy: lastFix.accuracy });
+  }
+  return new Promise((resolve, reject) => {
+    if (!('geolocation' in navigator)) return reject(new Error('This browser does not support location.'));
+    if (!window.isSecureContext) return reject(new Error('Location needs a secure (https://) connection.'));
+    navigator.geolocation.getCurrentPosition(
+      (p) => resolve({ lat: p.coords.latitude, lng: p.coords.longitude, accuracy: p.coords.accuracy }),
+      (err) => reject(new Error(
+        err.code === 1 ? 'Location permission is blocked. Allow location for this site in your browser settings, then try again.'
+        : err.code === 3 ? 'Getting your location took too long. Make sure location (GPS) is on and try again.'
+        : 'Could not get your location. Turn on location services and try again.')),
+      { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 });
+  });
+}
+
+function distanceM(a, b) {
+  const R = 6371000, r = Math.PI / 180;
+  const dLat = (b.lat - a.lat) * r, dLng = (b.lng - a.lng) * r;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+
+async function load() {
+  try {
+    me = await api('/api/me');
+  } catch (e) {
+    if (e.status === 401) { $('main').classList.add('hidden'); $('consent').classList.add('hidden'); $('login').classList.remove('hidden'); return; }
+    show($('msg'), esc(e.message), 'bad'); return;
+  }
+  $('login').classList.add('hidden');
+  if (me.needsConsent) {
+    $('main').classList.add('hidden'); $('consent').classList.remove('hidden');
+    $('cCompany').textContent = me.companyName;
+    return;
+  }
+  $('consent').classList.add('hidden'); $('main').classList.remove('hidden');
+  $('empName').textContent = me.employee.name;
+  $('empCode').textContent = me.employee.code;
+  render();
+}
+
+function currentStore() {
+  if (me.openShift) return me.stores.find((s) => s.id === me.openShift.store_id) || null;
+  return me.stores.find((s) => s.id === Number($('store').value)) || null;
+}
+
+function render() {
+  const open = me.openShift;
+  const card = $('statusCard');
+  clearInterval(timerInt);
+  if (open) {
+    card.classList.add('in');
+    $('statusText').textContent = `Checked in at ${open.store_name}`;
+    $('statusSub').textContent = `since ${time(open.check_in_at)}`;
+    const tick = () => {
+      const m = Math.floor((Date.now() - new Date(open.check_in_at)) / 60000);
+      $('timer').textContent = `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m`;
+    };
+    tick(); timerInt = setInterval(tick, 15000);
+    $('storePick').classList.add('hidden');
+    $('actionBtn').textContent = 'Check out';
+    $('actionBtn').classList.add('out');
+    startWatch();
+  } else {
+    card.classList.remove('in');
+    $('statusText').textContent = 'Not checked in';
+    $('statusSub').textContent = ''; $('timer').textContent = ''; $('zone').textContent = '';
+    $('actionBtn').textContent = 'Check in';
+    $('actionBtn').classList.remove('out');
+    stopWatch();
+    $('storePick').classList.remove('hidden');
+    const sel = $('store');
+    const prev = Number(sel.value) || null;
+    sel.innerHTML = me.stores.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join('');
+    let qr = null; try { qr = JSON.parse(sessionStorage.getItem('qr') || 'null'); } catch {}
+    const pick = [qr && qr.s, prev, Number(localStorage.getItem('lastStore'))].find((id) => me.stores.some((s) => s.id === id));
+    if (pick) sel.value = pick;
+    if (!me.stores.length) {
+      $('actionBtn').disabled = true;
+      show($('msg'), 'You are not assigned to any store yet. Ask your manager.', 'warn');
+    } else { $('actionBtn').disabled = false; }
+    updateQrHint();
+  }
+  $('recent').innerHTML = me.recent.length ? me.recent.map((s) => `
+    <li><span>${day(s.check_in_at)} · ${esc(s.store_name)}<br><span class="muted small">${time(s.check_in_at)} – ${s.check_out_at ? time(s.check_out_at) : 'now'}</span></span>
+    <span style="text-align:right">${s.hours != null ? s.hours.toFixed(1) + ' h' : ''}<br>${s.status !== 'closed' ? `<span class="pill ${s.status}">${s.status.replace('_', ' ')}</span>` : ''}</span></li>`).join('')
+    : '<li class="muted">No shifts yet.</li>';
+}
+
+function updateQrHint() {
+  const s = currentStore();
+  const hint = $('qrHint');
+  if (me.openShift || !s || !s.require_qr) { hint.classList.add('hidden'); return; }
+  hint.classList.remove('hidden');
+  hint.className = 'msg small ' + (freshQr(s.id) ? 'ok' : 'info');
+  hint.textContent = freshQr(s.id)
+    ? '✓ Store QR scanned. Tap Check in now.'
+    : `📷 Scan the QR code on the screen at ${s.name} with your phone camera, then tap Check in.`;
+}
+$('store').addEventListener('change', () => { localStorage.setItem('lastStore', $('store').value); updateQrHint(); show($('msg'), ''); });
+setInterval(() => me && !me.openShift && updateQrHint(), 5000);
+
+$('actionBtn').addEventListener('click', async () => {
+  if (busy) return;
+  busy = true; $('actionBtn').disabled = true;
+  show($('msg'), 'Getting your location…', 'info');
+  try {
+    if (me.openShift) {
+      let loc = {};
+      try { loc = await getLocation({ allowRecent: true }); } catch (e) {
+        if (!confirm(e.message + '\n\nCheck out without location? Your manager will see it flagged.')) throw e;
+      }
+      const r = await api('/api/checkout', loc);
+      show($('msg'), esc(r.message), 'ok');
+    } else {
+      const s = currentStore();
+      if (!s) throw new Error('Choose a store.');
+      const loc = await getLocation();
+      const r = await api('/api/checkin', { storeId: s.id, ...loc, qrToken: freshQr(s.id) });
+      sessionStorage.removeItem('qr');
+      localStorage.setItem('lastStore', s.id);
+      show($('msg'), esc(r.message), 'ok');
+    }
+    await load();
+  } catch (e) {
+    show($('msg'), esc(e.message), 'bad');
+    updateQrHint();
+  } finally { busy = false; $('actionBtn').disabled = false; }
+});
+
+// While checked in and the page is open, watch location and check out automatically after leaving.
+function startWatch() {
+  if (watchId != null || !('geolocation' in navigator) || !window.isSecureContext) return;
+  const store = currentStore();
+  if (!store) return;
+  watchId = navigator.geolocation.watchPosition(async (p) => {
+    const c = p.coords;
+    lastFix = { lat: c.latitude, lng: c.longitude, accuracy: c.accuracy, at: Date.now() };
+    if (c.accuracy > MAX_ACC) { $('zone').textContent = '📍 Waiting for a precise location…'; return; }
+    const d = distanceM(store, { lat: c.latitude, lng: c.longitude });
+    const inside = d <= store.radius_m + Math.min(c.accuracy, store.radius_m * 0.5);
+    if (inside) { outsideSince = null; $('zone').innerHTML = '<span style="color:var(--ok)">📍 Inside store area</span>'; return; }
+    outsideSince = outsideSince || Date.now();
+    const left = Math.max(0, Math.ceil((LEAVE_AFTER_MS - (Date.now() - outsideSince)) / 60000));
+    $('zone').innerHTML = `<span style="color:var(--warn)">You're ${Math.round(d)} m from the store. Auto check-out in ~${left} min unless you return.</span>`;
+    if (Date.now() - outsideSince >= LEAVE_AFTER_MS && !busy) {
+      busy = true;
+      try {
+        const r = await api('/api/checkout', { lat: c.latitude, lng: c.longitude, accuracy: c.accuracy, leftArea: true });
+        show($('msg'), esc(r.message) + ' (you left the store area)', 'ok');
+        await load();
+      } catch (e) { /* will retry on next position */ }
+      finally { busy = false; outsideSince = null; }
+    }
+  }, () => { $('zone').textContent = ''; }, { enableHighAccuracy: true, maximumAge: 30000, timeout: 60000 });
+}
+function stopWatch() {
+  if (watchId != null) navigator.geolocation.clearWatch(watchId);
+  watchId = null; outsideSince = null; lastFix = null;
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && me) load(); });
+
+$('loginForm').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  try {
+    await api('/api/login', { code: $('code').value.trim(), pin: $('pin').value });
+    $('pin').value = ''; show($('loginMsg'), '');
+    await load();
+  } catch (e) { show($('loginMsg'), esc(e.message), 'bad'); }
+});
+$('cAgree').addEventListener('change', () => { $('cAccept').disabled = !$('cAgree').checked; });
+$('cAccept').addEventListener('click', async () => {
+  try { await api('/api/consent', { accept: true }); await load(); }
+  catch (e) { show($('cMsg'), esc(e.message), 'bad'); }
+});
+$('cDecline').addEventListener('click', async () => { await api('/api/logout', {}); $('consent').classList.add('hidden'); me = null; load(); });
+$('logoutBtn').addEventListener('click', async () => { await api('/api/logout', {}); stopWatch(); me = null; load(); });
+
+if (!window.isSecureContext) {
+  document.body.insertAdjacentHTML('afterbegin', '<div class="msg warn" style="margin:0;border-radius:0">This page must be opened over https:// for location to work.</div>');
+}
+load();
+</script>
+</body>
+</html>

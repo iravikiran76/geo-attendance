@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Check-in QR</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div class="kiosk">
+  <h1 id="store">Loading…</h1>
+  <p class="muted" style="font-size:1.1rem;margin:0 0 18px">Scan with your phone camera to check in</p>
+  <div class="qr" id="qr"></div>
+  <div class="bar"><div id="bar" style="width:100%"></div></div>
+  <div class="count" id="count"></div>
+  <div id="err" class="msg bad hidden"></div>
+</div>
+<script>
+const p = new URLSearchParams(location.search);
+const qs = `store=${encodeURIComponent(p.get('store') || '')}&key=${encodeURIComponent(p.get('key') || '')}`;
+let left = 0, timer = null;
+async function refresh() {
+  try {
+    const r = await fetch('/api/kiosk/qr?' + qs, { cache: 'no-store' });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || 'Error');
+    document.getElementById('err').classList.add('hidden');
+    document.getElementById('store').textContent = d.storeName;
+    document.getElementById('qr').innerHTML = d.svg;
+    left = d.secondsLeft;
+    tick();
+  } catch (e) {
+    const el = document.getElementById('err');
+    el.textContent = e.message + ' — retrying…'; el.classList.remove('hidden');
+    left = 5;
+  }
+}
+function tick() {
+  document.getElementById('count').textContent = `New code in ${left}s`;
+  document.getElementById('bar').style.width = (left / 30 * 100) + '%';
+}
+setInterval(() => { left -= 1; if (left <= 0) refresh(); else tick(); }, 1000);
+refresh();
+// Keep the screen awake where supported.
+if ('wakeLock' in navigator) {
+  const lock = () => navigator.wakeLock.request('screen').catch(() => {});
+  lock(); document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && lock());
+}
+</script>
+</body>
+</html>

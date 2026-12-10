@@ -1,0 +1,538 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Attendance — Manager</title>
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/vendor/leaflet/leaflet.css">
+<script src="/vendor/leaflet/leaflet.js"></script>
+</head>
+<body>
+
+<section id="login" class="hidden">
+  <div class="wrap">
+    <div class="card" style="margin-top:10vh">
+      <h1>Manager login</h1>
+      <form id="loginForm">
+        <label for="user">Username</label>
+        <input id="user" autocomplete="username" autocapitalize="none" placeholder="owner, or your manager username" required>
+        <label for="pw">Password</label>
+        <input id="pw" type="password" autocomplete="current-password" required>
+        <button style="width:100%;margin-top:16px">Log in</button>
+      </form>
+      <div id="loginMsg"></div>
+    </div>
+  </div>
+</section>
+
+<section id="app" class="hidden">
+  <div class="topbar"><div class="wrap wide">
+    <strong>📍 Store attendance</strong>
+    <span><span class="small" id="whoami" style="opacity:.8"></span>
+    <button class="link" style="color:#fff" id="logoutBtn">Log out</button></span>
+  </div></div>
+
+  <div class="wrap wide">
+    <nav class="tabs">
+      <button data-tab="today" class="active">Today</button>
+      <button data-tab="attendance">Attendance</button>
+      <button data-tab="stores">Stores</button>
+      <button data-tab="employees">Employees</button>
+      <button data-tab="settings" class="owner-only">Managers &amp; backups</button>
+    </nav>
+
+    <!-- Today -->
+    <div data-panel="today">
+      <div class="kpis">
+        <div class="card"><div class="muted small">Checked in now</div><div class="stat" id="kNow">–</div></div>
+        <div class="card"><div class="muted small">Shifts today</div><div class="stat" id="kToday">–</div></div>
+        <div class="card"><div class="muted small">Needs review today</div><div class="stat" id="kFlag">–</div></div>
+      </div>
+      <div class="card">
+        <div class="row between"><h2>Who's in right now</h2><span class="muted small">Refreshes every 30 s</span></div>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Employee</th><th>Store</th><th>Since</th><th>Time</th><th>Distance at check-in</th></tr></thead>
+          <tbody id="liveBody"></tbody>
+        </table></div>
+      </div>
+    </div>
+
+    <!-- Attendance -->
+    <div data-panel="attendance" class="hidden">
+      <div class="card">
+        <div class="filters">
+          <div><label>From</label><input type="date" id="fFrom"></div>
+          <div><label>To</label><input type="date" id="fTo"></div>
+          <div><label>Store</label><select id="fStore"></select></div>
+          <div><label>Employee</label><select id="fEmp"></select></div>
+          <div><label class="check" style="margin:0 0 10px"><input type="checkbox" id="fFlag"> Needs review only</label></div>
+        </div>
+        <div class="row" style="margin-top:12px">
+          <button id="applyBtn">Show</button>
+          <button class="secondary" id="csvBtn">Export CSV</button>
+          <button class="secondary" id="addShiftBtn">+ Add shift manually</button>
+        </div>
+      </div>
+      <div class="card">
+        <h2>Hours by employee</h2>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Employee</th><th>Shifts</th><th>Total hours</th><th>Needs review</th></tr></thead>
+          <tbody id="sumBody"></tbody>
+        </table></div>
+      </div>
+      <div class="card">
+        <h2>Shifts</h2>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Employee</th><th>Store</th><th>Check in</th><th>Check out</th><th>Hours</th><th>Status</th><th>Notes</th><th></th></tr></thead>
+          <tbody id="shiftBody"></tbody>
+        </table></div>
+      </div>
+    </div>
+
+    <!-- Stores -->
+    <div data-panel="stores" class="hidden">
+      <div class="card">
+        <div class="row between"><h2>Stores</h2><button id="newStoreBtn" class="owner-only">+ Add store</button></div>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Store</th><th>Radius</th><th>Closing</th><th>Check-in rules</th><th>QR screen link</th><th></th></tr></thead>
+          <tbody id="storeBody"></tbody>
+        </table></div>
+      </div>
+
+      <div class="card hidden" id="storeForm">
+        <h2 id="storeFormTitle">Add store</h2>
+        <div class="grid2">
+          <div><label>Store name</label><input id="sName"></div>
+          <div><label>Address (optional)</label><input id="sAddr"></div>
+        </div>
+        <label>Find the store on the map</label>
+        <div class="row">
+          <input id="sSearch" placeholder="Search address or place" style="flex:1;min-width:200px">
+          <button class="secondary" id="sSearchBtn">Search</button>
+          <button class="secondary" id="sHereBtn">Use my current location</button>
+        </div>
+        <div id="map"></div>
+        <p class="muted small">Click the map (or drag the pin) to place the store's entrance. The blue circle is the check-in zone.</p>
+        <div class="grid2">
+          <div><label>Latitude</label><input id="sLat" inputmode="decimal"></div>
+          <div><label>Longitude</label><input id="sLng" inputmode="decimal"></div>
+          <div><label>Check-in radius (metres)</label><input id="sRadius" type="number" min="30" max="2000" value="150">
+            <div class="muted small">100–200 m works well. Phone GPS can be off by 20–100 m indoors.</div></div>
+          <div><label>Closing time (auto check-out for forgotten shifts)</label><input id="sClose" type="time"></div>
+        </div>
+        <label class="check"><input type="checkbox" id="sQr" checked> Require scanning the store's QR screen to check in (recommended — stops fake-GPS check-ins)</label>
+        <label>Store Wi-Fi public IP (optional, extra check)</label>
+        <input id="sIps" placeholder="e.g. 203.0.113.25, 198.51.100.*">
+        <div class="muted small">If set, check-ins are only accepted from these internet addresses. Leave empty if unsure. <span id="myIpHint"></span></div>
+        <label class="check"><input type="checkbox" id="sActive" checked> Active</label>
+        <div class="row" style="margin-top:10px">
+          <button id="saveStoreBtn">Save store</button>
+          <button class="secondary" id="cancelStoreBtn">Cancel</button>
+        </div>
+        <div id="storeMsg"></div>
+      </div>
+    </div>
+
+    <!-- Employees -->
+    <div data-panel="employees" class="hidden">
+      <div class="card">
+        <div class="row between"><h2>Employees</h2><button id="newEmpBtn">+ Add employee</button></div>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Name</th><th>Code</th><th>Stores</th><th>Location notice</th><th>Status</th><th></th></tr></thead>
+          <tbody id="empBody"></tbody>
+        </table></div>
+        <p class="muted small">Employees open <span class="copy" id="empUrl"></span> on their phone and log in with their code and PIN.</p>
+      </div>
+    </div>
+    <!-- Managers & backups (owner only) -->
+    <div data-panel="settings" class="hidden">
+      <div class="card">
+        <div class="row between"><h2>Store managers</h2><button id="newMgrBtn">+ Add manager</button></div>
+        <p class="muted small">Managers log in here with their own username and password. They only see attendance, employees and QR screens for the stores you give them, and can't change store settings.</p>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Name</th><th>Username</th><th>Stores</th><th>Status</th><th></th></tr></thead>
+          <tbody id="mgrBody"></tbody>
+        </table></div>
+      </div>
+      <div class="card">
+        <div class="row between"><h2>Backups</h2><a class="btn" href="/api/admin/backup-now">Download a backup now</a></div>
+        <p class="muted small" id="bkInfo"></p>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Daily backup</th><th>Size</th><th></th></tr></thead>
+          <tbody id="bkBody"></tbody>
+        </table></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- Manager dialog -->
+<dialog id="mgrDlg">
+  <h2 id="mgrDlgTitle">Add manager</h2>
+  <div class="grid2">
+    <div><label>Full name</label><input id="mName"></div>
+    <div><label>Username</label><input id="mUser" autocapitalize="none" autocomplete="off"></div>
+  </div>
+  <label id="mPwLabel">Password (at least 8 characters)</label>
+  <input id="mPw" type="text" autocomplete="new-password">
+  <label>Stores this manager looks after</label>
+  <div id="mStores"></div>
+  <label class="check"><input type="checkbox" id="mActive" checked> Active</label>
+  <div class="row" style="margin-top:12px"><button id="mSave">Save</button><button class="secondary" id="mCancel">Cancel</button></div>
+  <div id="mMsg"></div>
+</dialog>
+
+<!-- Employee dialog -->
+<dialog id="empDlg">
+  <h2 id="empDlgTitle">Add employee</h2>
+  <div class="grid2">
+    <div><label>Employee code</label><input id="eCode" placeholder="e.g. E001"></div>
+    <div><label>Full name</label><input id="eName"></div>
+  </div>
+  <label id="ePinLabel">PIN (4–8 digits)</label>
+  <input id="ePin" inputmode="numeric" autocomplete="off">
+  <label>Stores this employee can check in at</label>
+  <div id="eStores"></div>
+  <label class="check"><input type="checkbox" id="eActive" checked> Active (untick when someone leaves)</label>
+  <div class="row" style="margin-top:12px"><button id="eSave">Save</button><button class="secondary" id="eCancel">Cancel</button></div>
+  <div id="eMsg"></div>
+</dialog>
+
+<!-- Shift dialog -->
+<dialog id="shiftDlg">
+  <h2 id="shiftDlgTitle">Edit shift</h2>
+  <div id="shiftWho" class="muted"></div>
+  <div id="shiftNew" class="grid2">
+    <div><label>Employee</label><select id="shEmp"></select></div>
+    <div><label>Store</label><select id="shStore"></select></div>
+  </div>
+  <div class="grid2">
+    <div><label>Check in</label><input type="datetime-local" id="shIn"></div>
+    <div><label>Check out</label><input type="datetime-local" id="shOut"></div>
+  </div>
+  <label>Note</label><input id="shNote" placeholder="e.g. Phone battery died — confirmed by supervisor">
+  <div class="row between" style="margin-top:12px">
+    <div class="row"><button id="shSave">Save</button><button class="secondary" id="shCancel">Cancel</button></div>
+    <button class="danger" id="shDelete">Delete</button>
+  </div>
+  <div id="shMsg"></div>
+</dialog>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const pad = (n) => String(n).padStart(2, '0');
+const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const toLocalInput = (iso) => { if (!iso) return ''; const d = new Date(iso); return `${ymd(d)}T${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+const fromLocalInput = (v) => (v ? new Date(v).toISOString() : null);
+const fmt = (iso) => iso ? new Date(iso).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '<span class="muted">—</span>';
+const dur = (ms) => { const m = Math.floor(ms / 60000); return `${Math.floor(m / 60)}h ${pad(m % 60)}m`; };
+function show(el, text, kind = 'bad') { el.innerHTML = text ? `<div class="msg ${kind}">${esc(text)}</div>` : ''; }
+
+async function api(path, method = 'GET', body) {
+  const r = await fetch('/api/admin' + path, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
+  const data = await r.json().catch(() => ({}));
+  if (r.status === 401 && path !== '/login') { showLogin(); throw new Error('Please log in.'); }
+  if (!r.ok) throw new Error(data.error || 'Request failed');
+  return data;
+}
+
+let stores = [], employees = [], shifts = [], managers = [], liveTimer = null, isOwner = false;
+
+function showLogin() { $('app').classList.add('hidden'); $('login').classList.remove('hidden'); clearInterval(liveTimer); }
+$('loginForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  try { await api('/login', 'POST', { username: $('user').value, password: $('pw').value }); $('pw').value = ''; show($('loginMsg'), ''); start(); }
+  catch (err) { show($('loginMsg'), err.message); }
+});
+$('logoutBtn').addEventListener('click', async () => { await api('/logout', 'POST', {}); showLogin(); });
+
+// Tabs
+document.querySelectorAll('.tabs button').forEach((b) => b.addEventListener('click', () => openTab(b.dataset.tab)));
+function openTab(name) {
+  document.querySelectorAll('.tabs button').forEach((b) => b.classList.toggle('active', b.dataset.tab === name));
+  document.querySelectorAll('[data-panel]').forEach((p) => p.classList.toggle('hidden', p.dataset.panel !== name));
+  if (name === 'today') loadToday();
+  if (name === 'attendance') loadShifts();
+  if (name === 'stores') { renderStores(); if (map) setTimeout(() => map.invalidateSize(), 50); }
+  if (name === 'employees') renderEmployees();
+  if (name === 'settings') loadSettings();
+  location.hash = name;
+}
+
+async function start() {
+  let meInfo;
+  try { meInfo = await api('/me'); } catch { return showLogin(); }
+  $('myIpHint').innerHTML = `If you're on the store Wi-Fi right now, its address is <strong>${esc(meInfo.ip)}</strong> <button class="link small" type="button" onclick="addIp('${esc(meInfo.ip)}')">Use it</button>`;
+  isOwner = meInfo.role === 'owner';
+  document.querySelectorAll('.owner-only').forEach((el) => el.classList.toggle('hidden', !isOwner));
+  $('whoami').textContent = isOwner ? 'Owner' : `${meInfo.name} (manager)`;
+  $('login').classList.add('hidden'); $('app').classList.remove('hidden');
+  $('empUrl').textContent = location.origin + '/';
+  const today = new Date(), weekAgo = new Date(); weekAgo.setDate(today.getDate() - 6);
+  $('fFrom').value = ymd(weekAgo); $('fTo').value = ymd(today);
+  await refreshRefs();
+  const want = (location.hash || '#today').slice(1) || 'today';
+  openTab(want === 'settings' && !isOwner ? 'today' : want);
+  clearInterval(liveTimer);
+  liveTimer = setInterval(() => { if (!document.querySelector('[data-panel=today]').classList.contains('hidden')) loadToday(); }, 30000);
+}
+
+async function refreshRefs() {
+  [stores, employees] = await Promise.all([api('/stores'), api('/employees')]);
+  const opt = (list, all) => `<option value="">${all}</option>` + list.map((x) => `<option value="${x.id}">${esc(x.name)}</option>`).join('');
+  const keep = (id, html) => { const v = $(id).value; $(id).innerHTML = html; $(id).value = v; };
+  keep('fStore', opt(stores, 'All stores'));
+  keep('fEmp', opt(employees, 'All employees'));
+  $('shStore').innerHTML = opt(stores.filter((s) => s.active), 'Choose…');
+  $('shEmp').innerHTML = opt(employees.filter((e) => e.active), 'Choose…');
+}
+
+// ---------- Today ----------
+async function loadToday() {
+  const t = ymd(new Date());
+  const [live, todays] = await Promise.all([api('/live'), api(`/shifts?from=${t}&to=${t}`)]);
+  $('kNow').textContent = live.length;
+  $('kToday').textContent = todays.length;
+  $('kFlag').textContent = todays.filter((s) => s.flags.length).length;
+  $('liveBody').innerHTML = live.length ? live.map((s) => `<tr>
+      <td>${esc(s.employee_name)} <span class="muted small">${esc(s.employee_code)}</span></td>
+      <td>${esc(s.store_name)}</td><td>${fmt(s.check_in_at)}</td><td>${dur(Date.now() - new Date(s.check_in_at))}</td>
+      <td>${s.in_dist != null ? Math.round(s.in_dist) + ' m' : '<span class="muted">manual</span>'}</td></tr>`).join('')
+    : '<tr><td colspan="5" class="muted">Nobody is checked in.</td></tr>';
+}
+
+// ---------- Attendance ----------
+function filterQs() {
+  const q = new URLSearchParams({ from: $('fFrom').value, to: $('fTo').value, store: $('fStore').value, employee: $('fEmp').value });
+  if ($('fFlag').checked) q.set('flagged', '1');
+  return q.toString();
+}
+async function loadShifts() {
+  shifts = await api('/shifts?' + filterQs());
+  $('shiftBody').innerHTML = shifts.length ? shifts.map((s) => `<tr>
+      <td>${esc(s.employee_name)}<br><span class="muted small">${esc(s.employee_code)}</span></td>
+      <td>${esc(s.store_name)}</td>
+      <td>${fmt(s.check_in_at)}${s.in_dist != null ? `<br><span class="muted small">${Math.round(s.in_dist)} m from store</span>` : ''}</td>
+      <td>${fmt(s.check_out_at)}${s.out_dist != null ? `<br><span class="muted small">${Math.round(s.out_dist)} m from store</span>` : ''}</td>
+      <td>${s.hours != null ? s.hours.toFixed(2) : '—'}</td>
+      <td><span class="pill ${s.status}">${s.status.replace('_', ' ')}</span></td>
+      <td>${s.flags.map((f) => `<div class="pill flag" style="white-space:normal;margin-bottom:3px">${esc(f)}</div>`).join('')}${s.note ? `<div class="small">${esc(s.note)}</div>` : ''}</td>
+      <td><button class="link" onclick="editShift(${s.id})">Edit</button></td></tr>`).join('')
+    : '<tr><td colspan="8" class="muted">No shifts for this filter.</td></tr>';
+
+  const by = new Map();
+  for (const s of shifts) {
+    const k = s.employee_id;
+    const r = by.get(k) || { name: s.employee_name, code: s.employee_code, n: 0, h: 0, f: 0 };
+    r.n++; r.h += s.hours || 0; if (s.flags.length) r.f++;
+    by.set(k, r);
+  }
+  $('sumBody').innerHTML = by.size ? [...by.values()].sort((a, b) => a.name.localeCompare(b.name)).map((r) => `<tr>
+      <td>${esc(r.name)} <span class="muted small">${esc(r.code)}</span></td><td>${r.n}</td><td><strong>${r.h.toFixed(2)}</strong></td>
+      <td>${r.f ? `<span class="pill flag">${r.f}</span>` : '0'}</td></tr>`).join('')
+    : '<tr><td colspan="4" class="muted">—</td></tr>';
+}
+$('applyBtn').addEventListener('click', loadShifts);
+$('csvBtn').addEventListener('click', () => { location.href = '/api/admin/shifts.csv?' + filterQs(); });
+
+let editingShift = null;
+window.editShift = (id) => {
+  const s = shifts.find((x) => x.id === id);
+  editingShift = s;
+  $('shiftDlgTitle').textContent = 'Edit shift';
+  $('shiftWho').textContent = `${s.employee_name} · ${s.store_name}`;
+  $('shiftNew').classList.add('hidden'); $('shDelete').classList.remove('hidden');
+  $('shIn').value = toLocalInput(s.check_in_at); $('shOut').value = toLocalInput(s.check_out_at); $('shNote').value = s.note || '';
+  show($('shMsg'), ''); $('shiftDlg').showModal();
+};
+$('addShiftBtn').addEventListener('click', () => {
+  editingShift = null;
+  $('shiftDlgTitle').textContent = 'Add shift manually'; $('shiftWho').textContent = 'Use this when someone could not check in (e.g. phone was dead).';
+  $('shiftNew').classList.remove('hidden'); $('shDelete').classList.add('hidden');
+  $('shEmp').value = ''; $('shStore').value = ''; $('shIn').value = ''; $('shOut').value = ''; $('shNote').value = '';
+  show($('shMsg'), ''); $('shiftDlg').showModal();
+});
+$('shCancel').addEventListener('click', () => $('shiftDlg').close());
+$('shSave').addEventListener('click', async () => {
+  const body = { check_in_at: fromLocalInput($('shIn').value), check_out_at: fromLocalInput($('shOut').value), note: $('shNote').value };
+  try {
+    if (editingShift) await api('/shifts/' + editingShift.id, 'PUT', body);
+    else await api('/shifts', 'POST', { ...body, employee_id: $('shEmp').value, store_id: $('shStore').value });
+    $('shiftDlg').close(); loadShifts();
+  } catch (e) { show($('shMsg'), e.message); }
+});
+$('shDelete').addEventListener('click', async () => {
+  if (!editingShift || !confirm('Delete this shift permanently?')) return;
+  await api('/shifts/' + editingShift.id, 'DELETE'); $('shiftDlg').close(); loadShifts();
+});
+
+// ---------- Stores ----------
+function renderStores() {
+  $('storeBody').innerHTML = stores.length ? stores.map((s) => {
+    const url = location.origin + s.kiosk_path;
+    return `<tr${s.active ? '' : ' style="opacity:.55"'}>
+      <td><strong>${esc(s.name)}</strong>${s.active ? '' : ' <span class="pill">inactive</span>'}<br><span class="muted small">${esc(s.address) || `${s.lat.toFixed(5)}, ${s.lng.toFixed(5)}`}</span></td>
+      <td>${s.radius_m} m</td><td>${esc(s.closing_time) || '<span class="muted">—</span>'}</td>
+      <td class="small">Location ✓${s.require_qr ? '<br>QR scan ✓' : ''}${s.allowed_ips ? '<br>Store Wi-Fi ✓' : ''}</td>
+      <td><a class="btn secondary" href="${esc(url)}" target="_blank">Open QR screen</a>
+          <button class="link small" onclick="copyText('${esc(url)}')">Copy link</button></td>
+      <td>${isOwner ? `<button class="link" onclick="editStore(${s.id})">Edit</button>` : ''}</td></tr>`;
+  }).join('') : '<tr><td colspan="6" class="muted">No stores yet — add your first one.</td></tr>';
+}
+window.addIp = (ip) => { const cur = $('sIps').value.split(',').map((x) => x.trim()).filter(Boolean); if (!cur.includes(ip)) cur.push(ip); $('sIps').value = cur.join(', '); };
+window.copyText = async (t) => { try { await navigator.clipboard.writeText(t); alert('Link copied. Open it on the tablet/screen at the store.'); } catch { prompt('Copy this link:', t); } };
+
+let map = null, marker = null, circle = null, editingStore = null;
+function ensureMap() {
+  if (map || !window.L) return;
+  map = L.map('map').setView([20.59, 78.96], 4);
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; OpenStreetMap contributors' }).addTo(map);
+  map.on('click', (e) => setPin(e.latlng.lat, e.latlng.lng, false));
+}
+function setPin(lat, lng, pan = true) {
+  $('sLat').value = lat.toFixed(6); $('sLng').value = lng.toFixed(6);
+  drawPin(pan);
+}
+function drawPin(pan = true) {
+  if (!map) return;
+  const lat = Number($('sLat').value), lng = Number($('sLng').value), r = Number($('sRadius').value) || 150;
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || ($('sLat').value === '' || $('sLng').value === '')) return;
+  if (!marker) {
+    marker = L.marker([lat, lng], { draggable: true }).addTo(map);
+    marker.on('dragend', () => { const p = marker.getLatLng(); setPin(p.lat, p.lng, false); });
+    circle = L.circle([lat, lng], { radius: r, color: '#2563eb', fillOpacity: 0.12 }).addTo(map);
+  } else { marker.setLatLng([lat, lng]); circle.setLatLng([lat, lng]); circle.setRadius(r); }
+  if (pan) map.setView([lat, lng], 17);
+}
+['sLat', 'sLng', 'sRadius'].forEach((id) => $(id).addEventListener('input', () => drawPin(id !== 'sRadius')));
+
+function openStoreForm(s) {
+  editingStore = s || null;
+  $('storeFormTitle').textContent = s ? 'Edit store' : 'Add store';
+  $('sName').value = s?.name || ''; $('sAddr').value = s?.address || ''; $('sSearch').value = '';
+  $('sLat').value = s ? s.lat : ''; $('sLng').value = s ? s.lng : '';
+  $('sRadius').value = s?.radius_m || 150; $('sClose').value = s?.closing_time || '';
+  $('sQr').checked = s ? s.require_qr : true; $('sIps').value = s?.allowed_ips || ''; $('sActive').checked = s ? s.active : true;
+  show($('storeMsg'), '');
+  $('storeForm').classList.remove('hidden');
+  ensureMap();
+  setTimeout(() => {
+    map && map.invalidateSize();
+    if (marker) { map.removeLayer(marker); map.removeLayer(circle); marker = circle = null; }
+    drawPin(true);
+  }, 50);
+  $('storeForm').scrollIntoView({ behavior: 'smooth' });
+}
+window.editStore = (id) => openStoreForm(stores.find((s) => s.id === id));
+$('newStoreBtn').addEventListener('click', () => openStoreForm(null));
+$('cancelStoreBtn').addEventListener('click', () => $('storeForm').classList.add('hidden'));
+$('sHereBtn').addEventListener('click', () => {
+  if (!navigator.geolocation) return show($('storeMsg'), 'Location not available in this browser.');
+  show($('storeMsg'), 'Getting your location…', 'info');
+  navigator.geolocation.getCurrentPosition((p) => { setPin(p.coords.latitude, p.coords.longitude); show($('storeMsg'), `Location set (±${Math.round(p.coords.accuracy)} m). Drag the pin if needed.`, 'ok'); },
+    (e) => show($('storeMsg'), 'Could not get location: ' + e.message), { enableHighAccuracy: true, timeout: 20000 });
+});
+async function searchPlace() {
+  const q = $('sSearch').value.trim(); if (!q) return;
+  try {
+    const r = await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=1&q=' + encodeURIComponent(q));
+    const [hit] = await r.json();
+    if (!hit) return show($('storeMsg'), 'Place not found. Try a different search, or click the map.');
+    setPin(Number(hit.lat), Number(hit.lon)); show($('storeMsg'), '');
+    if (!$('sAddr').value) $('sAddr').value = hit.display_name.split(',').slice(0, 3).join(',');
+  } catch { show($('storeMsg'), 'Search failed. Click the map to place the pin instead.'); }
+}
+$('sSearchBtn').addEventListener('click', searchPlace);
+$('sSearch').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); searchPlace(); } });
+$('saveStoreBtn').addEventListener('click', async () => {
+  const body = { name: $('sName').value, address: $('sAddr').value, lat: $('sLat').value === '' ? null : $('sLat').value, lng: $('sLng').value === '' ? null : $('sLng').value,
+    radius_m: $('sRadius').value, closing_time: $('sClose').value, require_qr: $('sQr').checked, allowed_ips: $('sIps').value, active: $('sActive').checked };
+  try {
+    if (editingStore) await api('/stores/' + editingStore.id, 'PUT', body); else await api('/stores', 'POST', body);
+    $('storeForm').classList.add('hidden'); await refreshRefs(); renderStores();
+  } catch (e) { show($('storeMsg'), e.message); }
+});
+
+// ---------- Employees ----------
+function renderEmployees() {
+  const sName = (id) => stores.find((s) => s.id === id)?.name || 'another store';
+  $('empBody').innerHTML = employees.length ? employees.map((e) => `<tr${e.active ? '' : ' style="opacity:.55"'}>
+      <td>${esc(e.name)}</td><td>${esc(e.code)}</td>
+      <td class="small">${e.store_ids.map(sName).map(esc).join(', ') || '<span class="muted">none</span>'}</td>
+      <td class="small">${e.consent_at ? 'Accepted ' + new Date(e.consent_at).toLocaleDateString() : '<span class="pill flag">Not yet</span>'}</td>
+      <td>${e.active ? '<span class="pill open">active</span>' : '<span class="pill">inactive</span>'}</td>
+      <td><button class="link" onclick="editEmp(${e.id})">Edit</button></td></tr>`).join('')
+    : '<tr><td colspan="6" class="muted">No employees yet.</td></tr>';
+}
+let editingEmp = null;
+function openEmp(e) {
+  editingEmp = e || null;
+  $('empDlgTitle').textContent = e ? 'Edit employee' : 'Add employee';
+  $('eCode').value = e?.code || ''; $('eCode').disabled = !!e;
+  $('eName').value = e?.name || ''; $('ePin').value = '';
+  $('ePinLabel').textContent = e ? 'New PIN (leave empty to keep current)' : 'PIN (4–8 digits)';
+  $('eActive').checked = e ? e.active : true;
+  $('eStores').innerHTML = stores.filter((s) => s.active || e?.store_ids.includes(s.id)).map((s) =>
+    `<label class="check"><input type="checkbox" value="${s.id}" ${e?.store_ids.includes(s.id) || (!e && stores.length === 1) ? 'checked' : ''}> ${esc(s.name)}</label>`).join('')
+    || '<p class="muted small">Add a store first.</p>';
+  show($('eMsg'), ''); $('empDlg').showModal();
+}
+window.editEmp = (id) => openEmp(employees.find((e) => e.id === id));
+$('newEmpBtn').addEventListener('click', () => openEmp(null));
+$('eCancel').addEventListener('click', () => $('empDlg').close());
+$('eSave').addEventListener('click', async () => {
+  const body = { code: $('eCode').value, name: $('eName').value, pin: $('ePin').value || undefined, active: $('eActive').checked,
+    store_ids: [...$('eStores').querySelectorAll('input:checked')].map((i) => Number(i.value)) };
+  try {
+    if (editingEmp) await api('/employees/' + editingEmp.id, 'PUT', body); else await api('/employees', 'POST', body);
+    $('empDlg').close(); await refreshRefs(); renderEmployees();
+  } catch (e) { show($('eMsg'), e.message); }
+});
+
+// ---------- Managers & backups ----------
+async function loadSettings() {
+  const [mgrs, bk] = await Promise.all([api('/managers'), api('/backups')]);
+  managers = mgrs;
+  const sName = (id) => stores.find((s) => s.id === id)?.name || '?';
+  $('mgrBody').innerHTML = managers.length ? managers.map((m) => `<tr${m.active ? '' : ' style="opacity:.55"'}>
+      <td>${esc(m.name)}</td><td>${esc(m.username)}</td>
+      <td class="small">${m.store_ids.map(sName).map(esc).join(', ') || '<span class="muted">none</span>'}</td>
+      <td>${m.active ? '<span class="pill open">active</span>' : '<span class="pill">inactive</span>'}</td>
+      <td><button class="link" onclick="editMgr(${m.id})">Edit</button></td></tr>`).join('')
+    : '<tr><td colspan="5" class="muted">No managers yet. Only you (the owner) can log in.</td></tr>';
+  $('bkInfo').textContent = `A copy of the database is saved automatically every day; the last ${bk.keepDays} are kept on the server. Download one now and then and keep it somewhere else (e.g. Google Drive) in case the server itself is lost.`;
+  const kb = (n) => n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.ceil(n / 1024) + ' KB';
+  $('bkBody').innerHTML = bk.files.length ? bk.files.map((f) => `<tr><td>${esc(f.name.slice(11, 21))}</td><td>${kb(f.size)}</td>
+      <td><a href="/api/admin/backups/${encodeURIComponent(f.name)}">Download</a></td></tr>`).join('')
+    : '<tr><td colspan="3" class="muted">The first backup is made when the server starts.</td></tr>';
+}
+let editingMgr = null;
+function openMgr(m) {
+  editingMgr = m || null;
+  $('mgrDlgTitle').textContent = m ? 'Edit manager' : 'Add manager';
+  $('mName').value = m?.name || ''; $('mUser').value = m?.username || ''; $('mUser').disabled = !!m; $('mPw').value = '';
+  $('mPwLabel').textContent = m ? 'New password (leave empty to keep current)' : 'Password (at least 8 characters)';
+  $('mActive').checked = m ? m.active : true;
+  $('mStores').innerHTML = stores.map((s) =>
+    `<label class="check"><input type="checkbox" value="${s.id}" ${m?.store_ids.includes(s.id) ? 'checked' : ''}> ${esc(s.name)}</label>`).join('')
+    || '<p class="muted small">Add a store first.</p>';
+  show($('mMsg'), ''); $('mgrDlg').showModal();
+}
+window.editMgr = (id) => openMgr(managers.find((m) => m.id === id));
+$('newMgrBtn').addEventListener('click', () => openMgr(null));
+$('mCancel').addEventListener('click', () => $('mgrDlg').close());
+$('mSave').addEventListener('click', async () => {
+  const body = { name: $('mName').value, username: $('mUser').value, password: $('mPw').value || undefined, active: $('mActive').checked,
+    store_ids: [...$('mStores').querySelectorAll('input:checked')].map((i) => Number(i.value)) };
+  try {
+    if (editingMgr) await api('/managers/' + editingMgr.id, 'PUT', body); else await api('/managers', 'POST', body);
+    $('mgrDlg').close(); loadSettings();
+  } catch (e) { show($('mMsg'), e.message); }
+});
+
+start();
+</script>
+</body>
+</html>
